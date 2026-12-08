@@ -1,0 +1,17 @@
+{
+  "name": "aegis-provenance-vendor-build",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild vendor-entry.mjs --bundle --format=esm --platform=browser --target=es2022 --minify --legal-comments=inline --outfile=../public/lib/vendor.mjs && node notices.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.7.1",
+    "@noble/hashes": "2.4.0",
+    "pdf-lib": "1.17.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

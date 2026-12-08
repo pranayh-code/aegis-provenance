@@ -1,0 +1,8 @@
+.aegis/
+node_modules/
+.DS_Store
+*.log
+playwright-report/
+test-results/
+issuer.json
+private-key.pem

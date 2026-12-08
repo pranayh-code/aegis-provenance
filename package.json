@@ -1,0 +1,13 @@
+{
+  "name": "aegis-provenance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline post-quantum document distribution and forensic provenance console",
+  "engines": { "node": ">=24.8.0" },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test",
+    "verify": "node scripts/verify.mjs"
+  }
+}
