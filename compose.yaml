@@ -1,0 +1,155 @@
+x-runtime: &runtime
+  image: aegis-provenance:local
+  pull_policy: never
+  init: true
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-validator: &validator
+  <<: *runtime
+  restart: unless-stopped
+  depends_on:
+    provision:
+      condition: service_completed_successfully
+  networks: [ledger]
+  healthcheck:
+    test: [CMD, node, -e, "fetch('http://127.0.0.1:4321/chain?nonce='+'0'.repeat(64),{signal:AbortSignal.timeout(4500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 6s
+    retries: 8
+
+services:
+  provision:
+    <<: *runtime
+    build:
+      context: .
+      target: app
+    network_mode: none
+    command: [node, deploy/provision.mjs]
+    volumes:
+      - trust:/state/trust
+      - issuer:/state/issuer
+      - coordinator:/state/coordinator
+      - validator1:/state/validator-1
+      - validator2:/state/validator-2
+      - validator3:/state/validator-3
+      - validator4:/state/validator-4
+
+  validator-1:
+    <<: *validator
+    command: [node, ledger/validator.mjs, /state/trust/trust-manifest.json, validator-1, /state/validator-1, "4321", 0.0.0.0]
+    volumes:
+      - trust:/state/trust:ro
+      - validator1:/state/validator-1
+
+  validator-2:
+    <<: *validator
+    command: [node, ledger/validator.mjs, /state/trust/trust-manifest.json, validator-2, /state/validator-2, "4321", 0.0.0.0]
+    volumes:
+      - trust:/state/trust:ro
+      - validator2:/state/validator-2
+
+  validator-3:
+    <<: *validator
+    command: [node, ledger/validator.mjs, /state/trust/trust-manifest.json, validator-3, /state/validator-3, "4321", 0.0.0.0]
+    volumes:
+      - trust:/state/trust:ro
+      - validator3:/state/validator-3
+
+  validator-4:
+    <<: *validator
+    command: [node, ledger/validator.mjs, /state/trust/trust-manifest.json, validator-4, /state/validator-4, "4321", 0.0.0.0]
+    volumes:
+      - trust:/state/trust:ro
+      - validator4:/state/validator-4
+
+  relay:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    environment:
+      PORT: "4320"
+      AEGIS_MANIFEST: /state/trust/trust-manifest.json
+      AEGIS_STATE: /state/coordinator
+      AEGIS_RELAY_HOST: 0.0.0.0
+      AEGIS_VALIDATOR_URLS: '{"validator-1":"http://validator-1:4321","validator-2":"http://validator-2:4321","validator-3":"http://validator-3:4321","validator-4":"http://validator-4:4321"}'
+    volumes:
+      - trust:/state/trust:ro
+      - coordinator:/state/coordinator
+    networks: [ledger, services]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:4320/readyz',{signal:AbortSignal.timeout(4500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+
+  console:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    environment:
+      PORT: "${AEGIS_PORT:-4317}"
+      AEGIS_MANIFEST: /state/trust/trust-manifest.json
+      AEGIS_ISSUER: /state/issuer/issuer.json
+      AEGIS_RELAY: http://relay:4320
+      AEGIS_CONSOLE_BIND: 0.0.0.0
+      AEGIS_GUIDED_DEMO: "1"
+    volumes:
+      - trust:/state/trust:ro
+      - issuer:/state/issuer:ro
+    ports:
+      - host_ip: 127.0.0.1
+        published: "${AEGIS_PORT:-4317}"
+        target: ${AEGIS_PORT:-4317}
+    networks: [services, workstation]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz',{signal:AbortSignal.timeout(4500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+
+  prometheus:
+    profiles: [monitoring]
+    image: aegis-prometheus:local
+    build:
+      context: .
+      target: monitor
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      relay:
+        condition: service_healthy
+    networks: [services]
+    volumes:
+      - metrics:/prometheus
+
+networks:
+  ledger:
+    internal: true
+  services:
+    internal: true
+  workstation:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+volumes:
+  trust:
+  issuer:
+  coordinator:
+  validator1:
+  validator2:
+  validator3:
+  validator4:
+  metrics:

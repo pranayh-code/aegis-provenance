@@ -15,4 +15,6 @@
 - **Operational trust.** The demo hosts all keys under one OS account. To resist a single administrator, split the roles across independent hosts, administrators, keys, and replica storage. Two compromised validators or rollback of honest voting state exceed the trust model. The coordinator can withhold or order submissions and is a liveness dependency. It cannot certify rewrites alone. Losing quorum prevents new downloads.
 - **Proof privacy.** A chain prefix exposes session metadata, enrolled names and IDs, and public keys for authorizations it contains. Share exported proofs only with authorized investigators. Keep an independently authenticated copy of the trust manifest. The gateway API is loopback-only for browsers. The LAN relay assumes separately enforced access control and protected transport where metadata confidentiality is required.
 
+The Compose deployment gives each service a separate runtime mount and an isolated validator network, with the console published on loopback. Its host administrator still controls the entire deployment. Prometheus can collect activity counts and replica status inside the enclave. Treat both the container host and collector as trusted infrastructure.
+
 The prototype is designed for evaluation with synthetic PDFs. Review the threat model and deployment controls before handling sensitive documents.

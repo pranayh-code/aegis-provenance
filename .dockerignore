@@ -1,0 +1,16 @@
+*
+!LICENSE
+!package.json
+!server.mjs
+!ledger/
+!ledger/*.mjs
+!ops/
+!ops/*.mjs
+!public/
+!public/**
+!scripts/
+!scripts/*.mjs
+!deploy/
+!deploy/provision.mjs
+!deploy/prometheus.yml
+**/*.test.mjs

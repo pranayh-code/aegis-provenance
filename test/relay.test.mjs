@@ -44,6 +44,22 @@ async function startConsole(t, env) {
   throw new Error(`Offline console startup failed. ${Buffer.concat(output).toString()}`);
 }
 
+async function stopValidator(server) {
+  if (!server.listening) return;
+  const closed = once(server, 'close');
+  server.close();
+  await closed;
+}
+
+async function metrics(origin) {
+  const response = await fetch(`${origin}/metrics`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/plain; version=0\.0\.4\b/);
+  const body = await response.text();
+  assert.ok(body.endsWith('\n'));
+  return body;
+}
+
 async function post(url, payload) {
   return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
 }
@@ -52,11 +68,7 @@ test('isolated issuer and recipient gateways exchange a signed distribution thro
   const state = await mkdtemp(join(tmpdir(), 'aegis-relay-'));
   const validators = [];
   t.after(async () => {
-    for (const server of validators) {
-      const closed = once(server, 'close');
-      server.close();
-      await closed;
-    }
+    await Promise.all(validators.map(stopValidator));
     await rm(state, { recursive: true, force: true });
   });
   const issuer = createIdentity('Offline Issuing Authority');
@@ -76,11 +88,17 @@ test('isolated issuer and recipient gateways exchange a signed distribution thro
     ...baseEnv, AEGIS_RELAY_HOST: '127.0.0.1', AEGIS_STATE: join(state, 'coordinator'), AEGIS_VALIDATOR_URLS: JSON.stringify(urls),
   });
   const [senderConsole, recipientConsole] = await Promise.all([
-    startConsole(t, { ...baseEnv, AEGIS_RELAY: relay, AEGIS_ISSUER: issuerFile }),
+    startConsole(t, { ...baseEnv, AEGIS_RELAY: relay, AEGIS_ISSUER: issuerFile, AEGIS_GUIDED_DEMO: '1' }),
     startConsole(t, { ...baseEnv, AEGIS_RELAY: relay }),
   ]);
-  assert.equal(await (await fetch(`${senderConsole}/api/network`)).json().then(data => data.canIssue), true);
-  assert.equal(await (await fetch(`${recipientConsole}/api/network`)).json().then(data => data.canIssue), false);
+  const issuingSettings = await (await fetch(`${senderConsole}/api/network`)).json();
+  assert.equal(issuingSettings.canIssue, true);
+  assert.equal(issuingSettings.demo, true);
+  const recipientSettings = await (await fetch(`${recipientConsole}/api/network`)).json();
+  assert.equal(recipientSettings.canIssue, false);
+  assert.equal(recipientSettings.demo, false);
+  assert.equal((await fetch(`${recipientConsole}/healthz`)).status, 200);
+  assert.equal((await fetch(`${recipientConsole}/readyz`)).status, 200);
   assert.equal((await post(`${recipientConsole}/api/authorize`, {})).status, 403);
 
   const envelope = await encryptDistribution({
@@ -104,4 +122,26 @@ test('isolated issuer and recipient gateways exchange a signed distribution thro
   const audit = await (await fetch(`${recipientConsole}/api/ledger`)).json();
   assert.equal(audit.blocks.length, 1);
   assert.equal(audit.validators.filter(node => node.online).length, 4);
+  assert.equal((await post(`${recipientConsole}/api/commit`, {})).status, 400);
+  const healthyMetrics = await metrics(relay);
+  assert.match(healthyMetrics, /^aegis_ledger_certified_blocks 1$/m);
+  assert.match(healthyMetrics, /^aegis_decryption_commit_requests_total\{outcome="certified"\} 2$/m);
+  assert.match(healthyMetrics, /^aegis_decryption_commit_requests_total\{outcome="rejected"\} 1$/m);
+  assert.ok(!healthyMetrics.includes(recipient.publicIdentity.id));
+  assert.ok(!healthyMetrics.includes('Offline Recipient'));
+  assert.ok(!healthyMetrics.includes(entry.record.sessionId));
+
+  await stopValidator(validators[3]);
+  assert.equal((await fetch(`${recipientConsole}/readyz`)).status, 200);
+  const degradedMetrics = await metrics(recipientConsole);
+  assert.match(degradedMetrics, /^aegis_ledger_read_quorum 1$/m);
+  assert.match(degradedMetrics, /^aegis_validator_online\{validator="validator-4"\} 0$/m);
+  assert.doesNotMatch(degradedMetrics, /^aegis_validator_height\{validator="validator-4"\}/m);
+
+  await stopValidator(validators[2]);
+  assert.equal((await fetch(`${recipientConsole}/readyz`)).status, 503);
+  assert.equal((await fetch(`${recipientConsole}/healthz`)).status, 200);
+  const unavailableMetrics = await metrics(recipientConsole);
+  assert.match(unavailableMetrics, /^aegis_ledger_read_quorum 0$/m);
+  assert.doesNotMatch(unavailableMetrics, /^aegis_ledger_certified_blocks /m);
 });

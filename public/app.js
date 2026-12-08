@@ -16,6 +16,8 @@ let lastMarked;
 let lastProof;
 let running = false;
 let demoRun;
+let ledgerRefresh;
+let consoleReady = false;
 const identities = new Map();
 const contacts = new Map();
 const packages = new Map();
@@ -248,26 +250,80 @@ function activityRow(block) {
   return row;
 }
 
-async function refreshLedger() {
-  const { blocks, validators, head } = await api('/ledger');
+function ledgerStatus(state, title, detail, connection, connectionState = state) {
+  $('quorum-panel').dataset.state = state;
+  label('quorum-heading', title);
+  label('quorum-detail', detail);
+  label('connection-status', connection);
+  $('connection-status').parentElement.dataset.state = connectionState;
+}
+
+function renderLedger({ blocks, validators, head, readQuorum }) {
+  const { quorum, validators: expected } = network.manifest;
+  if (!Array.isArray(blocks) || !Array.isArray(validators) || validators.length !== expected.length ||
+    !expected.every(member => validators.some(validator => validator.id === member.id && typeof validator.online === 'boolean'))) {
+    throw new Error('The ledger snapshot is invalid.');
+  }
   const online = validators.filter(validator => validator.online).length;
-  label('connection-status', online >= 3 ? 'Ledger online' : 'Quorum unavailable');
+  if (readQuorum !== (online >= quorum) || typeof head !== 'string' || !/^[a-f0-9]{64}$/.test(head)) {
+    throw new Error('The ledger snapshot is inconsistent.');
+  }
+  if (!readQuorum) {
+    ledgerStatus('unavailable', 'Quorum unavailable', 'New commits are paused. Restore at least three validators, then refresh.', 'No quorum', 'error');
+  } else if (online < validators.length) {
+    ledgerStatus('degraded', 'Quorum degraded', 'Three validators can still commit. Restore the missing validator to regain redundancy.', `${online}/${validators.length} online`);
+  } else {
+    ledgerStatus('healthy', 'Quorum healthy', 'All four validators returned signed state. New blocks need three durable confirmations.', 'Ledger online');
+  }
+  const checked = new Date();
+  $('quorum-checked').dateTime = checked.toISOString();
+  label('quorum-checked', formatDate.format(checked));
+  $('quorum-check').hidden = false;
+  label('quorum-online', `${online} / ${validators.length}`);
+  label('quorum-required', String(quorum));
+  label('ledger-head', online ? short(head) : '—');
+  $('ledger-head').title = online ? head : '';
   label('stat-distributions', new Set([...packages.keys(), ...blocks.map(block => block.entry.record.distributionId)]).size);
-  label('stat-events', blocks.length);
+  label('stat-events', online ? blocks.length : '—');
   label('stat-replicas', `${online}/${validators.length}`);
-  label('stat-verified', blocks.reduce((total, block) => total + block.endorsements.length, 0));
-  label('ledger-head', typeof head === 'string' ? short(head) : '—');
+  label('stat-verified', online ? blocks.reduce((total, block) => total + block.endorsements.length, 0) : '—');
+  const emptyActivity = online
+    ? 'No certified decryption records in the reachable ledger.'
+    : 'No validator returned signed history.';
   for (const [id, limit] of [['overview-activity', 4], ['ledger-activity', 100]]) {
     const list = $(id);
-    if (!list) continue;
-    if (blocks.length) list.replaceChildren(...blocks.slice(-limit).reverse().map(activityRow));
+    const rows = blocks.length ? blocks.slice(-limit).reverse().map(activityRow) : [node('p', emptyActivity, 'empty-compact')];
+    list.replaceChildren(...rows);
   }
-  const nodes = $('validator-list');
-  if (nodes) nodes.replaceChildren(...validators.map(validator => {
+  $('validator-list').replaceChildren(...validators.map(validator => {
     const row = node('div', undefined, 'validator-row');
-    row.append(node('strong', validator.name || validator.id), node('span', validator.online ? `Online · Height ${validator.height}` : 'Offline', validator.online ? 'validator-ready' : 'validator-offline'));
+    row.append(
+      node('strong', validator.name || validator.id),
+      node('span', validator.online ? `Online · Height ${validator.height}` : 'No verified response', validator.online ? 'validator-ready' : 'validator-offline'),
+    );
     return row;
   }));
+}
+
+function showLedgerRefreshFailure() {
+  ledgerStatus('error', 'Ledger refresh failed', 'The console could not verify a current snapshot. Check the local ledger service and try again.', 'Check failed');
+  for (const id of ['quorum-online', 'ledger-head', 'stat-distributions', 'stat-events', 'stat-replicas', 'stat-verified']) label(id, '—');
+  $('ledger-head').title = '';
+  $('quorum-check').hidden = true;
+  for (const id of ['validator-list', 'overview-activity', 'ledger-activity']) {
+    $(id).replaceChildren(node('p', 'Current ledger data is unavailable.', 'empty-compact'));
+  }
+}
+
+function refreshLedger() {
+  if (ledgerRefresh) return ledgerRefresh;
+  const button = $('refresh-ledger');
+  button.disabled = true;
+  ledgerRefresh = api('/ledger').then(renderLedger).catch(showLedgerRefreshFailure).finally(() => {
+    button.disabled = false;
+    ledgerRefresh = null;
+  });
+  return ledgerRefresh;
 }
 
 function bind(id, event, listener) {
@@ -312,7 +368,7 @@ async function runDemo() {
   $('run-demo').disabled = true;
   $('run-demo').setAttribute('aria-busy', 'true');
   try {
-    if (!network?.canIssue) throw new Error('Run the guided demo on the issuing workstation.');
+    if (!network?.demo || !network.canIssue) throw new Error('The guided demo is disabled on this workstation.');
     let alice = [...identities.values()].find(value => value.publicIdentity.name === 'Asha Rao (Demo)');
     let bob = [...identities.values()].find(value => value.publicIdentity.name === 'Dev Malik (Demo)');
     demoStage('Preparing two independent ML-DSA and ML-KEM identities…', 0);
@@ -384,7 +440,7 @@ function setupEvents() {
     const recipients = [...$('recipient-list').querySelectorAll('input:checked')].map(input => directory.get(input.value));
     const envelope = await distribute(await bytes(file, maxPdf), file.name, recipients);
     result('distribute-result', 'Package sealed and signed', `One ciphertext · ${recipients.length} key envelopes · ${short(envelope.manifest.distributionId)}`);
-    await refreshLedger().catch(() => {});
+    await refreshLedger();
   });
   bind('download-package', 'click', () => {
     const envelope = packages.get($('package-select')?.value) || [...packages.values()].at(-1);
@@ -403,7 +459,7 @@ function setupEvents() {
     if (!envelope) throw new Error('Choose or import a sealed package.');
     const attribution = await openDocument(envelope, recipient);
     result('decrypt-result', 'Watermarked PDF ready', `A quorum certified block #${attribution.block.header.height}. The marked copy is ready to download.`);
-    await refreshLedger().catch(() => {});
+    await refreshLedger();
   });
   bind('download-marked', 'click', () => {
     if (lastMarked) download(lastMarked.bytes, lastMarked.filename, 'application/pdf');
@@ -421,10 +477,6 @@ function setupEvents() {
     const verified = await api('/verify-proof', await json(selectedFile('verify-proof-file'), maxProof));
     attributionResult('verify-proof-result', verified);
   });
-  bind('refresh-ledger', 'click', async () => {
-    try { await refreshLedger(); }
-    catch (error) { result('ledger-error', 'Ledger unavailable', error.message, true); }
-  });
 }
 
 async function initialize() {
@@ -440,18 +492,35 @@ async function initialize() {
   setupEvents();
   renderIdentities();
   renderPackages();
+  $('download-trust').disabled = false;
+  label('quorum-required', String(network.manifest.quorum));
+  const demoAvailable = network.demo && network.canIssue;
+  $('run-demo').disabled = !demoAvailable;
+  if (!demoAvailable) {
+    label('demo-status', 'The guided demo is disabled for this signed ledger.');
+  }
+  $('demo-status').hidden = demoAvailable;
   if (!network.canIssue) {
-    label('demo-status', 'Recipient workstation · connected to the offline ledger.');
-    $('demo-status').hidden = false;
-    $('run-demo').disabled = true;
     const issueButton = $('distribute-form').querySelector('[type=submit]');
     if (issueButton) issueButton.disabled = true;
   }
+  consoleReady = true;
   await refreshLedger();
 }
 
-initialize().catch(error => {
-  label('connection-status', 'Local service unavailable');
-  label('demo-status', error.message);
-  $('demo-status').hidden = false;
-});
+async function connectConsole() {
+  const button = $('refresh-ledger');
+  button.disabled = true;
+  try {
+    await initialize();
+  } catch (error) {
+    showLedgerRefreshFailure();
+    label('demo-status', error.message);
+    $('demo-status').hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+bind('refresh-ledger', 'click', () => consoleReady ? refreshLedger() : connectConsole());
+connectConsole();

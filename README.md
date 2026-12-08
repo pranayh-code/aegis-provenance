@@ -8,7 +8,7 @@
 
 Problem statement **26237** · Ministry of Defence · Indian Navy (WESEE)
 
-[Offline release](https://github.com/pranayh-code/aegis-provenance/releases/latest) · [Run locally](#run-locally) · [Judge walkthrough](docs/demo.md) · [Air-gap deployment](docs/airgap.md) · [Security model](SECURITY.md)
+[Offline release](https://github.com/pranayh-code/aegis-provenance/releases/latest) · [Run locally](#run-locally) · [Judge walkthrough](docs/demo.md) · [Container deployment](docs/containers.md) · [Air-gap deployment](docs/airgap.md) · [Security model](SECURITY.md)
 
 </div>
 
@@ -31,6 +31,15 @@ node --test
 ```
 
 The one-command demo launches four separate local validator processes. Use the [split-host setup](docs/airgap.md) for independent machines and administrators.
+
+## Open-source deployment and verification
+
+| Technology | Where it is used |
+| --- | --- |
+| Docker Engine and Compose | Run the issuer console, relay, and four validators on a private network with separate persistent state for each role. Import an already built image for disconnected deployment. [Container deployment](docs/containers.md) |
+| Prometheus | Scrape quorum, replica health, and commit outcomes from `/metrics`. The Audit ledger view shows whether writes can continue when a validator goes offline. [Monitoring endpoints](docs/operations.md) |
+| OpenSSL and Noble | Independently check that browser-produced ML-KEM-768 key wraps can be opened by OpenSSL and that OpenSSL-produced wraps open in the browser. [Interoperability checks](docs/interoperability.md) |
+| qpdf and Poppler | Validate PDF structure and compare page pixels using independent tools. A qpdf rewrite demonstrates the exact-file boundary of attribution. [Interoperability checks](docs/interoperability.md) |
 
 ## Follow a document
 
@@ -63,6 +72,7 @@ This is a hackathon prototype for managed workstations. A person with control of
 - `public/` contains the offline console, browser cryptography, watermarking, and vendored assets.
 - `ledger/` contains validation, persistent replica state, coordination, and independent proof verification.
 - `scripts/` contains offline provisioning and evidence verification commands.
+- `deploy/` contains container provisioning and local monitoring configuration.
 - `docs/` contains the deployment guide and judge walkthrough.
 - [Wire format and dependency rebuild](crypto/README.md) documents the signed data and vendored browser implementation.
 

@@ -6,6 +6,8 @@ Aegis needs a compatible Node.js runtime, a browser, local storage, and a privat
 
 Run `node server.mjs` and visit `http://127.0.0.1:4317`. The first launch creates the synthetic authority and four validator keys under `.aegis/`. The consoles use ports `4317` and `4321` through `4324`. Set `PORT` or `AEGIS_VALIDATOR_BASE_PORT` to change those values. Stop the console with Ctrl+C to stop the managed validator processes. Keep the state directory and the same browser profile for repeat use. Use a separate empty `AEGIS_STATE` directory for a separate demo network.
 
+The [Compose deployment](containers.md) provides a packaged single-host option with persistent role volumes and a private bridge network. Both quickstarts share a single machine and administrator. Use the following separate-host configuration where the deployment must withstand the compromise of one administrator.
+
 ## Independent validator hosts
 
 Run provisioning with a different administrator and protected state directory for each role. The following commands are examples. Replace paths and IP addresses with enclave values.

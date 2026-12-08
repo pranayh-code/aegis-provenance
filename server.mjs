@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createIdentity, signAuthorization, signDistributionDigest, validateIdentity } from './public/lib/provenance.mjs';
 import { initNetwork, createLedger, verifyProof, validateManifest } from './ledger/index.mjs';
 import { tip, verifyChain } from './ledger/protocol.mjs';
+import { metricsContentType, renderMetrics } from './ops/metrics.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicRoot = join(root, 'public');
@@ -119,6 +120,12 @@ function remoteLedger(endpoint, manifest) {
       if (state.chainId !== manifest.chainId || state.head !== tip(state.blocks, manifest)) {
         throw httpError(422, 'Ledger relay reported an invalid chain head');
       }
+      if (!Array.isArray(state.validators) || state.validators.length !== manifest.validators.length ||
+        !state.validators.every(({ id, online, height }, index) => id === manifest.validators[index].id &&
+          typeof online === 'boolean' && (online ? Number.isSafeInteger(height) && height >= 0 && height <= state.blocks.length : height === null)) ||
+        state.readQuorum !== (state.validators.filter(validator => validator.online).length >= manifest.quorum)) {
+        throw httpError(422, 'Ledger relay reported invalid validator status');
+      }
       return state;
     },
     proof: sessionId => relay(`/api/proof?session=${encodeURIComponent(sessionId)}`),
@@ -174,12 +181,16 @@ function ensureIssuer(issuer, manifest) {
 const configured = process.env.AEGIS_MANIFEST;
 if (process.env.AEGIS_RELAY && !configured) throw new Error('Set AEGIS_MANIFEST to pin the relay trust root');
 const relayMode = process.env.AEGIS_RELAY_HOST;
+const consoleBind = process.env.AEGIS_CONSOLE_BIND ?? '127.0.0.1';
+if (consoleBind !== '127.0.0.1' && (consoleBind !== '0.0.0.0' || !configured || !process.env.AEGIS_RELAY || relayMode)) {
+  throw new Error('A non-loopback console listener requires a pinned relay and a loopback-only port mapping');
+}
 if (relayMode && (!configured || process.env.AEGIS_RELAY)) throw new Error('A relay needs the pinned manifest and local coordinator state');
 if (relayMode && process.env.AEGIS_ISSUER) throw new Error('Run the issuer console separately from the ledger relay');
 const settings = configured ? {
   manifest: await jsonFile(configured),
   issuer: process.env.AEGIS_ISSUER ? await jsonFile(process.env.AEGIS_ISSUER) : null,
-  demo: false,
+  demo: !relayMode && process.env.AEGIS_GUIDED_DEMO === '1' && Boolean(process.env.AEGIS_ISSUER),
 } : await demoNetwork();
 if (configured) {
   validateManifest(settings.manifest);
@@ -191,6 +202,21 @@ if (configured) {
     createLedger({ manifest: settings.manifest, urls: JSON.parse(process.env.AEGIS_VALIDATOR_URLS), directory: state });
 }
 const { manifest, issuer, ledger, demo } = settings;
+const commitRequests = { certified: 0, rejected: 0 };
+let observation;
+
+function observeLedger() {
+  observation ??= ledger.snapshot().finally(() => { observation = undefined; });
+  return observation;
+}
+
+async function ledgerHealth() {
+  try {
+    return await observeLedger();
+  } catch {
+    return null;
+  }
+}
 
 async function dispatch(request, response) {
   const host = request.headers.host;
@@ -201,11 +227,21 @@ async function dispatch(request, response) {
   }
   const url = new URL(request.url, `http://127.0.0.1:${port}`);
   const path = url.pathname;
+  if (request.method === 'GET' && path === '/healthz') return reply(response, 200, { status: 'serving' });
+  if (request.method === 'GET' && path === '/readyz') {
+    const ready = (await ledgerHealth())?.readQuorum === true;
+    return reply(response, ready ? 200 : 503, { status: ready ? 'ready' : 'quorum-unavailable' });
+  }
+  if (request.method === 'GET' && path === '/metrics') {
+    const snapshot = await ledgerHealth();
+    response.writeHead(200, { 'content-type': metricsContentType, 'cache-control': 'no-store' });
+    return response.end(renderMetrics(snapshot, commitRequests));
+  }
   if (path.startsWith('/api/')) {
     if (request.method === 'GET' && path === '/api/network' && !relayMode) {
       return reply(response, 200, { manifest, canIssue: Boolean(issuer), demo });
     }
-    if (request.method === 'GET' && path === '/api/ledger') return reply(response, 200, await ledger.snapshot());
+    if (request.method === 'GET' && path === '/api/ledger') return reply(response, 200, await observeLedger());
     if (request.method === 'GET' && path === '/api/proof') {
       const id = url.searchParams.get('session');
       if (!/^[a-f0-9]{32}$/.test(id)) throw httpError(400, 'Invalid session fingerprint');
@@ -224,10 +260,16 @@ async function dispatch(request, response) {
     }
     if (request.method === 'POST' && path === '/api/commit') {
       const entry = await readJson(request, 256 * 1024);
-      const committed = await ledger.commit(entry);
-      const proof = ledger.remote ? committed : await ledger.proof(entry.record.sessionId);
-      const attribution = verifyProof(proof, manifest);
-      return reply(response, 201, { proof, attribution });
+      try {
+        const committed = await ledger.commit(entry);
+        const proof = ledger.remote ? committed : await ledger.proof(entry.record.sessionId);
+        const attribution = verifyProof(proof, manifest);
+        commitRequests.certified++;
+        return reply(response, 201, { proof, attribution });
+      } catch (error) {
+        commitRequests.rejected++;
+        throw error;
+      }
     }
     if (request.method === 'POST' && path === '/api/authorize' && !relayMode) {
       if (!issuer) throw httpError(403, 'This workstation has no distribution authority');
@@ -264,6 +306,6 @@ const server = createServer((request, response) => {
     else response.end();
   });
 });
-server.listen(port, relayMode || '127.0.0.1', () => {
+server.listen(port, relayMode || consoleBind, () => {
   console.log(`Aegis ${relayMode ? 'ledger relay' : 'console'} ready at http://${relayMode || '127.0.0.1'}:${port}`);
 });

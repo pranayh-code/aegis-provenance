@@ -10,9 +10,31 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['24.8.0', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils
+      - run: node --test
+
+  compose:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: aegis-ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test
+      - run: docker compose --profile monitoring config --quiet
+      - run: docker compose --profile monitoring build
+      - run: docker compose --profile monitoring up -d --wait --wait-timeout 90 --no-build --pull never
+      - run: node deploy/smoke.mjs
+      - if: failure()
+        run: docker compose --profile monitoring logs --no-color
+      - if: always()
+        run: docker compose --profile monitoring down --volumes

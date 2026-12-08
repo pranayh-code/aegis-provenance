@@ -6,3 +6,5 @@ playwright-report/
 test-results/
 issuer.json
 private-key.pem
+aegis-provenance-images.tar
+aegis-provenance-images.tar.sha256
